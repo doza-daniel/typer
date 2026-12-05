@@ -6,12 +6,20 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"os"
 	"os/signal"
 	"slices"
+	"sync"
 	"syscall"
+	"time"
 	"unicode"
 )
+
+type Loc struct {
+	Row int
+	Col int
+}
 
 type KeyPress struct {
 	Key byte
@@ -38,53 +46,119 @@ func main() {
 		}
 	}()
 
-	if err := loop(ctx, term, eventProducer()); err != nil {
+	if err := NewGame(term).loop(ctx); err != nil {
 		panic(err)
 	}
 }
 
-func loop(ctx context.Context, term *Term, events <-chan KeyPress) error {
-	buffer := make([]byte, 0, 100)
+func NewGame(term *Term) *game {
+	g := new(game)
+	g.buffer = make([]byte, 0)
+	g.words = make(map[Loc]string)
+	g.term = term
+	g.events = eventProducer()
+	return g
+}
+
+type game struct {
+	mu    sync.RWMutex
+	words map[Loc]string
+
+	buffer []byte
+
+	term   *Term
+	events <-chan KeyPress
+}
+
+func (g *game) loop(ctx context.Context) error {
+	render := make(chan struct{})
+	defer close(render)
+
+	go func() {
+		for range render {
+			g.render()
+		}
+	}()
+
+	t := time.NewTicker(time.Second * 2)
+	defer t.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case ev, ok := <-events:
+		case <-t.C:
+			l := Loc{
+				Row: 1 + rand.IntN(g.term.Rows),
+				Col: 1 + rand.IntN(g.term.Cols),
+			}
+			word := fmt.Sprintf("word[%d,%d]", l.Row, l.Col)
+			g.mu.Lock()
+			g.words[l] = word
+			g.mu.Unlock()
+			render <- struct{}{}
+			go func(l Loc) {
+				countdown := time.Second * 5
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(countdown):
+					g.mu.Lock()
+					delete(g.words, l)
+					g.mu.Unlock()
+					render <- struct{}{}
+				}
+			}(l)
+		case ev, ok := <-g.events:
 			_ = ev
 			if !ok {
 				return nil
 			}
 			if unicode.IsGraphic(rune(ev.Key)) {
-				buffer = append(buffer, ev.Key)
+				g.mu.Lock()
+				g.buffer = append(g.buffer, ev.Key)
+				g.mu.Unlock()
 			} else if unicode.IsControl(rune(ev.Key)) {
 				switch ev.Key {
 				case 3, 4: // ctrl-c, ctrl-d
 					return nil
 				case 21: // ctrl-u
-					buffer = buffer[:0]
+					g.mu.Lock()
+					g.buffer = g.buffer[:0]
+					g.mu.Unlock()
 				case 23: // ctrl-w
 					inWord := false
-					for i, c := range slices.Backward(buffer) {
+					for i, c := range slices.Backward(g.buffer) {
 						if unicode.IsLetter(rune(c)) {
 							inWord = true
 							if i == 0 {
-								buffer = buffer[:0]
+								g.mu.Lock()
+								g.buffer = g.buffer[:0]
+								g.mu.Unlock()
 								break
 							}
 						} else if unicode.IsSpace(rune(c)) {
 							if inWord {
-								buffer = buffer[0 : i+1]
+								g.mu.Lock()
+								g.buffer = g.buffer[0 : i+1]
+								g.mu.Unlock()
 								break
 							}
 						}
 					}
 				}
-
 			}
-			term.Write(1, 1, fmt.Sprintf("event: %+v", ev))
-			term.Write(2, 1, fmt.Sprintf("buffer: %s", buffer))
-			term.Render()
 		}
+	}
+}
+
+func (g *game) render() {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	g.term.Clear()
+	g.term.Write(1, 1, string(g.buffer))
+	for loc, word := range g.words {
+		g.term.Write(loc.Row, loc.Col, word)
 	}
 }
 

@@ -7,11 +7,6 @@ import (
 	"unsafe"
 )
 
-type Loc struct {
-	row int
-	col int
-}
-
 type termios struct {
 	Iflag  uint32
 	Oflag  uint32
@@ -26,7 +21,6 @@ type termios struct {
 type Term struct {
 	Rows     int
 	Cols     int
-	writes   map[Loc]string
 	settings *termios
 }
 
@@ -46,9 +40,8 @@ func NewTerm() (*Term, error) {
 		return nil, fmt.Errorf("ioctl: %w", err)
 	}
 	return &Term{
-		Rows:   int(winsize.rows),
-		Cols:   int(winsize.cols),
-		writes: make(map[Loc]string),
+		Rows: int(winsize.rows),
+		Cols: int(winsize.cols),
 	}, nil
 }
 
@@ -57,7 +50,7 @@ func (t *Term) String() string {
 }
 
 func (t *Term) Start() error {
-	t.clear()
+	t.Clear()
 	t.hideCursor()
 	if err := t.setRawMode(); err != nil {
 		return fmt.Errorf("set raw mode: %w", err)
@@ -66,7 +59,7 @@ func (t *Term) Start() error {
 }
 
 func (t *Term) Stop() error {
-	t.clear()
+	t.Clear()
 	t.showCursor()
 	if err := t.resetSettings(); err != nil {
 		return fmt.Errorf("reset settings: %w", err)
@@ -75,17 +68,10 @@ func (t *Term) Stop() error {
 }
 
 func (t *Term) Write(row, col int, str string) {
-	t.writes[Loc{row, col}] = str
+	fmt.Printf("\033[%d;%dH%s", row, col, str)
 }
 
-func (t *Term) Render() {
-	t.clear()
-	for k, v := range t.writes {
-		fmt.Printf("\033[%d;%dH%s", k.row, k.col, v)
-	}
-}
-
-func (*Term) clear() {
+func (*Term) Clear() {
 	fmt.Print("\033[2J")
 }
 
