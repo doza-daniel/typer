@@ -92,25 +92,39 @@ func (g *game) loop(ctx context.Context) error {
 				Row: 1 + rand.IntN(g.term.Rows),
 				Col: 1 + rand.IntN(g.term.Cols),
 			}
-			word := fmt.Sprintf("word[%d,%d]", l.Row, l.Col)
+
+			timeout := time.Second * 5
+
 			g.mu.Lock()
-			g.words[l] = word
+			g.words[l] = fmt.Sprintf("word (%v)", timeout.Round(time.Second))
 			g.mu.Unlock()
-			render <- struct{}{}
+
 			go func(l Loc) {
-				countdown := time.Second * 5
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(countdown):
-					g.mu.Lock()
-					delete(g.words, l)
-					g.mu.Unlock()
-					render <- struct{}{}
+				start := time.Now()
+
+				t := time.NewTicker(time.Second)
+				defer t.Stop()
+
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case now := <-t.C:
+						left := timeout - now.Sub(start)
+						g.mu.Lock()
+						if left <= 0 {
+							delete(g.words, l)
+						} else {
+							g.words[l] = fmt.Sprintf("word (%v)", left.Round(time.Second))
+						}
+						g.mu.Unlock()
+
+						render <- struct{}{}
+					}
 				}
 			}(l)
+			render <- struct{}{}
 		case ev, ok := <-g.events:
-			_ = ev
 			if !ok {
 				return nil
 			}
@@ -148,6 +162,7 @@ func (g *game) loop(ctx context.Context) error {
 					}
 				}
 			}
+			render <- struct{}{}
 		}
 	}
 }
