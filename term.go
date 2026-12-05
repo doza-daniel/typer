@@ -7,7 +7,7 @@ import (
 	"unsafe"
 )
 
-type loc struct {
+type Loc struct {
 	row int
 	col int
 }
@@ -24,9 +24,9 @@ type termios struct {
 }
 
 type Term struct {
-	rows     int
-	cols     int
-	writes   map[loc]string
+	Rows     int
+	Cols     int
+	writes   map[Loc]string
 	settings *termios
 }
 
@@ -46,14 +46,14 @@ func NewTerm() (*Term, error) {
 		return nil, fmt.Errorf("ioctl: %w", err)
 	}
 	return &Term{
-		rows:   int(winsize.rows),
-		cols:   int(winsize.cols),
-		writes: make(map[loc]string),
+		Rows:   int(winsize.rows),
+		Cols:   int(winsize.cols),
+		writes: make(map[Loc]string),
 	}, nil
 }
 
 func (t *Term) String() string {
-	return fmt.Sprintf("Term{rows: %d, cols: %d}", t.rows, t.cols)
+	return fmt.Sprintf("Term{rows: %d, cols: %d}", t.Rows, t.Cols)
 }
 
 func (t *Term) Start() error {
@@ -75,7 +75,7 @@ func (t *Term) Stop() error {
 }
 
 func (t *Term) Write(row, col int, str string) {
-	t.writes[loc{row, col}] = str
+	t.writes[Loc{row, col}] = str
 }
 
 func (t *Term) Render() {
