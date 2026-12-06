@@ -57,14 +57,20 @@ func main() {
 func NewGame(term *terminal.Terminal) *game {
 	g := new(game)
 	g.buffer = make([]byte, 0)
-	g.words = make(map[Loc]string)
+	g.words = make(map[Loc]word)
 	g.term = term
 	return g
 }
 
+type word struct {
+	str  string
+	born time.Time
+	ttl  time.Duration
+}
+
 type game struct {
 	mu    sync.RWMutex
-	words map[Loc]string
+	words map[Loc]word
 
 	buffer []byte
 
@@ -77,6 +83,7 @@ func (g *game) gloop(ctx context.Context, events chan event.Event) error {
 
 	go keyboardListener(events)
 	go wordSpawner(events)
+	go pulse(events)
 
 	go func() {
 		for range render {
@@ -106,7 +113,9 @@ func (g *game) eventHandler(ev event.Event) error {
 		return g.keyPressed(ev)
 	case event.WordSpawn:
 		return g.wordSpawn(ev)
-	case event.WordDespawn, event.WordChange:
+	case event.WordDespawn:
+		return g.wordDespawn(ev)
+	case event.Pulse:
 		return nil
 	default:
 		return fmt.Errorf("dunno what this is") // panic?
@@ -157,32 +166,27 @@ func (g *game) wordSpawn(ev event.WordSpawn) error {
 		Col: 1 + rand.IntN(g.term.Cols),
 	}
 
-	timeout := time.Second * 5
-
 	g.mu.Lock()
-	g.words[l] = fmt.Sprintf("%s (%v)", ev.Word, timeout.Round(time.Second))
+	ttl := time.Second * 5
+	g.words[l] = word{
+		str:  fmt.Sprintf("%s (%v)", ev.Word, ttl.Round(time.Second)),
+		born: time.Now(),
+		ttl:  ttl,
+	}
 	g.mu.Unlock()
 
-	go func(l Loc, word string) {
-		start := time.Now()
+	go func(l Loc) {
+		<-time.After(ttl)
+		event.C <- event.WordDespawn{Row: l.Row, Col: l.Col}
+	}(l)
 
-		t := time.NewTicker(time.Second)
-		defer t.Stop()
+	return nil
+}
 
-		for now := range t.C {
-			left := timeout - now.Sub(start)
-			g.mu.Lock()
-			if left <= 0 {
-				delete(g.words, l)
-				event.C <- event.WordDespawn{Row: l.Row, Col: l.Col}
-			} else {
-				g.words[l] = fmt.Sprintf("%s (%v)", word, left.Round(time.Second))
-				event.C <- event.WordChange{Row: l.Row, Col: l.Col}
-			}
-			g.mu.Unlock()
-		}
-	}(l, ev.Word)
-
+func (g *game) wordDespawn(ev event.WordDespawn) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.words, Loc{Row: ev.Row, Col: ev.Col})
 	return nil
 }
 
@@ -192,7 +196,7 @@ func (g *game) render() {
 	g.term.Clear()
 	g.term.Write(1, 1, string(g.buffer))
 	for loc, word := range g.words {
-		g.term.Write(loc.Row, loc.Col, word)
+		g.term.Write(loc.Row, loc.Col, word.str)
 	}
 }
 
@@ -210,5 +214,11 @@ func keyboardListener(c chan<- event.Event) {
 func wordSpawner(c chan<- event.Event) {
 	for range time.Tick(time.Second * 2) {
 		c <- event.WordSpawn{Word: "asdf"} //todo: pick real words
+	}
+}
+
+func pulse(c chan<- event.Event) {
+	for range time.Tick(time.Second * 1) {
+		c <- event.Pulse{}
 	}
 }

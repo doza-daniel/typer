@@ -22,10 +22,8 @@ type WordDespawn struct {
 
 func (WordDespawn) i() {}
 
-type WordChange struct {
-	Row, Col int
-}
+type Pulse struct{}
 
-func (WordChange) i() {}
+func (Pulse) i() {}
 
 var C = make(chan Event)
