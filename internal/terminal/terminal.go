@@ -21,7 +21,7 @@ type termios struct {
 type Terminal struct {
 	Rows     int
 	Cols     int
-	settings *termios
+	settings termios
 }
 
 func New() (*Terminal, error) {
@@ -109,20 +109,20 @@ func (t *Terminal) setRawMode() error {
 	}
 
 	// https://github.com/bminor/glibc/blob/04e750e75b73957cf1c791535a3f4319534a52fc/termios/cfmakeraw.c#L22
-	var tios termios
-	tios.Iflag &= ^uint32(syscall.IGNBRK | syscall.BRKINT | syscall.PARMRK | syscall.ISTRIP | syscall.INLCR | syscall.IGNCR | syscall.ICRNL | syscall.IXON)
-	tios.Oflag &= ^uint32(syscall.OPOST)
-	tios.Lflag &= ^uint32(syscall.ECHO | syscall.ECHONL | syscall.ICANON | syscall.ISIG | syscall.IEXTEN)
-	tios.Cflag &= ^uint32(syscall.CSIZE | syscall.PARENB)
-	tios.Cflag |= uint32(syscall.CS8)
-	tios.Cc[syscall.VMIN] = 1 /* read returns when one char is available.  */
-	tios.Cc[syscall.VTIME] = 0
+	var raw termios
+	raw.Iflag &= ^uint32(syscall.IGNBRK | syscall.BRKINT | syscall.PARMRK | syscall.ISTRIP | syscall.INLCR | syscall.IGNCR | syscall.ICRNL | syscall.IXON)
+	raw.Oflag &= ^uint32(syscall.OPOST)
+	raw.Lflag &= ^uint32(syscall.ECHO | syscall.ECHONL | syscall.ICANON | syscall.ISIG | syscall.IEXTEN)
+	raw.Cflag &= ^uint32(syscall.CSIZE | syscall.PARENB)
+	raw.Cflag |= uint32(syscall.CS8)
+	raw.Cc[syscall.VMIN] = 1 /* read returns when one char is available.  */
+	raw.Cc[syscall.VTIME] = 0
 
 	if _, _, err := syscall.Syscall(
 		syscall.SYS_IOCTL,
 		os.Stdin.Fd(),
 		syscall.TCSETS,
-		uintptr(unsafe.Pointer(&tios)),
+		uintptr(unsafe.Pointer(&raw)),
 	); err != 0 {
 		return fmt.Errorf("TCSETS: %w", err)
 	}
