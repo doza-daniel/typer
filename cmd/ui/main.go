@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/doza-daniel/typer/internal/terminal"
 )
 
 type Loc struct {
@@ -33,7 +35,7 @@ func main() {
 	)
 	defer cancel()
 
-	term, err := NewTerm()
+	term, err := terminal.New()
 	if err != nil {
 		panic(err)
 	}
@@ -51,7 +53,7 @@ func main() {
 	}
 }
 
-func NewGame(term *Term) *game {
+func NewGame(term *terminal.Terminal) *game {
 	g := new(game)
 	g.buffer = make([]byte, 0)
 	g.words = make(map[Loc]string)
@@ -66,7 +68,7 @@ type game struct {
 
 	buffer []byte
 
-	term   *Term
+	term   *terminal.Terminal
 	events <-chan KeyPress
 }
 
