@@ -136,6 +136,10 @@ func (g *game) loop(ctx context.Context) error {
 				switch ev.Key {
 				case 3, 4: // ctrl-c, ctrl-d
 					return nil
+				case 127: // DEL
+					g.mu.Lock()
+					g.buffer = g.buffer[:max(0, len(g.buffer)-1)]
+					g.mu.Unlock()
 				case 21: // ctrl-u
 					g.mu.Lock()
 					g.buffer = g.buffer[:0]
@@ -143,18 +147,18 @@ func (g *game) loop(ctx context.Context) error {
 				case 23: // ctrl-w
 					inWord := false
 					for i, c := range slices.Backward(g.buffer) {
-						if unicode.IsLetter(rune(c)) {
+						if unicode.IsSpace(rune(c)) {
+							if inWord {
+								g.mu.Lock()
+								g.buffer = g.buffer[0 : i+1]
+								g.mu.Unlock()
+								break
+							}
+						} else {
 							inWord = true
 							if i == 0 {
 								g.mu.Lock()
 								g.buffer = g.buffer[:0]
-								g.mu.Unlock()
-								break
-							}
-						} else if unicode.IsSpace(rune(c)) {
-							if inWord {
-								g.mu.Lock()
-								g.buffer = g.buffer[0 : i+1]
 								g.mu.Unlock()
 								break
 							}
