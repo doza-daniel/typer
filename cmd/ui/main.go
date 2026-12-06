@@ -68,6 +68,11 @@ type word struct {
 	ttl  time.Duration
 }
 
+func (w word) String() string {
+	secondsToLive := (w.ttl - time.Since(w.born)).Round(time.Second)
+	return fmt.Sprintf("%s (%v)", w.str, secondsToLive)
+}
+
 type game struct {
 	mu    sync.RWMutex
 	words map[Loc]word
@@ -166,19 +171,20 @@ func (g *game) wordSpawn(ev event.WordSpawn) error {
 		Col: 1 + rand.IntN(g.term.Cols),
 	}
 
-	g.mu.Lock()
-	ttl := time.Second * 5
-	g.words[l] = word{
-		str:  fmt.Sprintf("%s (%v)", ev.Word, ttl.Round(time.Second)),
+	w := word{
+		str:  ev.Word,
 		born: time.Now(),
-		ttl:  ttl,
+		ttl:  time.Second * 5,
 	}
+
+	g.mu.Lock()
+	g.words[l] = w
 	g.mu.Unlock()
 
-	go func(l Loc) {
-		<-time.After(ttl)
+	go func(l Loc, w word) {
+		<-time.After(w.ttl)
 		event.C <- event.WordDespawn{Row: l.Row, Col: l.Col}
-	}(l)
+	}(l, w)
 
 	return nil
 }
@@ -196,7 +202,7 @@ func (g *game) render() {
 	g.term.Clear()
 	g.term.Write(1, 1, string(g.buffer))
 	for loc, word := range g.words {
-		g.term.Write(loc.Row, loc.Col, word.str)
+		g.term.Write(loc.Row, loc.Col, word.String())
 	}
 }
 
