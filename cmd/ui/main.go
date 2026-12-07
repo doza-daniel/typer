@@ -63,20 +63,26 @@ func NewGame(term *terminal.Terminal) *game {
 }
 
 type word struct {
-	str  string
-	born time.Time
-	ttl  time.Duration
+	str     string
+	born    time.Time
+	ttl     time.Duration
+	matched bool
 }
 
 func (w word) String() string {
 	secondsToLive := (w.ttl - time.Since(w.born)).Round(time.Second)
-	return fmt.Sprintf("%s (%v)", w.str, secondsToLive)
+	if w.matched {
+		return fmt.Sprintf("\033[38;5;2m%s\033[0m (%v)", w.str, secondsToLive)
+	} else {
+		return fmt.Sprintf("%s (%v)", w.str, secondsToLive)
+	}
 }
 
 type game struct {
-	mu    sync.RWMutex
-	words map[Loc]word
+	mu sync.RWMutex
 
+	words  map[Loc]word
+	points int
 	buffer []byte
 
 	term *terminal.Terminal
@@ -162,6 +168,22 @@ func (g *game) keyPressed(ev event.KeyPress) error {
 		}
 	}
 
+	for loc, word := range g.words {
+		if word.matched {
+			continue
+		}
+		if word.str == string(g.buffer) {
+			word.matched = true
+			g.buffer = g.buffer[:0]
+			g.words[loc] = word
+			g.points++
+			go func() {
+				<-time.After(time.Second)
+				event.C <- event.WordDespawn{Row: loc.Row, Col: loc.Col}
+			}()
+		}
+	}
+
 	return nil
 }
 
@@ -200,7 +222,12 @@ func (g *game) render() {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	g.term.Clear()
+
+	points := fmt.Sprintf("points: %d", g.points)
+	g.term.Write(1, g.term.Cols-len(points), points)
+
 	g.term.Write(1, 1, string(g.buffer))
+
 	for loc, word := range g.words {
 		g.term.Write(loc.Row, loc.Col, word.String())
 	}
