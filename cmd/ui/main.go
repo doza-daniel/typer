@@ -17,6 +17,7 @@ import (
 
 	"github.com/doza-daniel/typer/internal/event"
 	"github.com/doza-daniel/typer/internal/terminal"
+	"github.com/doza-daniel/typer/internal/words"
 )
 
 type Loc struct {
@@ -59,6 +60,8 @@ func NewGame(term *terminal.Terminal) *game {
 	g.buffer = make([]byte, 0)
 	g.words = make(map[Loc]word)
 	g.term = term
+	g.startedAt = time.Now()
+	g.maxPenalty = 5
 	return g
 }
 
@@ -81,9 +84,13 @@ func (w word) String() string {
 type game struct {
 	mu sync.RWMutex
 
-	words  map[Loc]word
-	points int
-	buffer []byte
+	words      map[Loc]word
+	points     int
+	penalty    int
+	maxPenalty int
+	buffer     []byte
+
+	startedAt time.Time
 
 	term *terminal.Terminal
 }
@@ -92,9 +99,9 @@ func (g *game) gloop(ctx context.Context, events chan event.Event) error {
 	render := make(chan struct{})
 	defer close(render)
 
-	go keyboardListener(events)
-	go wordSpawner(events)
 	go pulse(events)
+	go keyboardListener(events)
+	go g.wordSpawner(events)
 
 	go func() {
 		for range render {
@@ -108,7 +115,12 @@ func (g *game) gloop(ctx context.Context, events chan event.Event) error {
 			return nil
 		case ev := <-events:
 			if err := g.eventHandler(ev); err != nil {
-				if errors.Is(err, ErrStop) {
+				switch {
+				case errors.Is(err, ErrStop):
+					return nil
+				case errors.Is(err, ErrGameOver):
+					render <- struct{}{}
+					<-time.After(5 * time.Second)
 					return nil
 				}
 				return err
@@ -126,6 +138,8 @@ func (g *game) eventHandler(ev event.Event) error {
 		return g.wordSpawn(ev)
 	case event.WordDespawn:
 		return g.wordDespawn(ev)
+	case event.Over:
+		return ErrGameOver
 	case event.Pulse:
 		return nil
 	default:
@@ -133,7 +147,10 @@ func (g *game) eventHandler(ev event.Event) error {
 	}
 }
 
-var ErrStop = errors.New("stop game")
+var (
+	ErrStop     = errors.New("stop game")
+	ErrGameOver = errors.New("game over")
+)
 
 func (g *game) keyPressed(ev event.KeyPress) error {
 	g.mu.Lock()
@@ -189,8 +206,8 @@ func (g *game) keyPressed(ev event.KeyPress) error {
 
 func (g *game) wordSpawn(ev event.WordSpawn) error {
 	l := Loc{
-		Row: 1 + rand.IntN(g.term.Rows),
-		Col: 1 + rand.IntN(g.term.Cols),
+		Row: 2 + rand.IntN(g.term.Rows),                      // leave first row for stats
+		Col: max(1+rand.IntN(g.term.Cols)-len(ev.Word)-4, 0), // todo: remove magic
 	}
 
 	w := word{
@@ -214,7 +231,20 @@ func (g *game) wordSpawn(ev event.WordSpawn) error {
 func (g *game) wordDespawn(ev event.WordDespawn) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	delete(g.words, Loc{Row: ev.Row, Col: ev.Col})
+	l := Loc{Row: ev.Row, Col: ev.Col}
+	word, exists := g.words[l]
+	if !exists {
+		return nil
+	}
+	if !word.matched {
+		g.penalty++
+		if g.penalty >= g.maxPenalty {
+			go func() {
+				event.C <- event.Over{}
+			}()
+		}
+	}
+	delete(g.words, l)
 	return nil
 }
 
@@ -223,7 +253,15 @@ func (g *game) render() {
 	defer g.mu.RUnlock()
 	g.term.Clear()
 
-	points := fmt.Sprintf("points: %d", g.points)
+	if g.penalty >= g.maxPenalty {
+		over := "game over"
+		pointsWon := fmt.Sprintf("points won: %d", g.points)
+		g.term.Write(g.term.Rows/2, g.term.Cols/2-len(over)/2, over)
+		g.term.Write(g.term.Rows/2+1, g.term.Cols/2-len(pointsWon)/2, pointsWon)
+		return
+	}
+
+	points := fmt.Sprintf("penalty: <%d / %d>; points: <%d>", g.penalty, g.maxPenalty, g.points)
 	g.term.Write(1, g.term.Cols-len(points), points)
 
 	g.term.Write(1, 1, string(g.buffer))
@@ -244,11 +282,37 @@ func keyboardListener(c chan<- event.Event) {
 	}
 }
 
-func wordSpawner(c chan<- event.Event) {
-	//todo: pick real words
-	c <- event.WordSpawn{Word: "asdf"}
-	for range time.Tick(time.Second * 2) {
-		c <- event.WordSpawn{Word: "asdf"}
+func (g *game) wordSpawner(c chan<- event.Event) {
+	c <- event.WordSpawn{Word: words.Random()}
+
+	// todo: the naming... and should this even be here?
+	slowTickerD := time.Second * 2
+	fastSlow := time.Millisecond * 500
+	fastTickerD := time.Millisecond * 100
+	fastFast := time.Millisecond * 30
+	slow := time.NewTicker(slowTickerD)
+	fast := time.NewTicker(fastTickerD)
+
+	x := 0
+	for {
+		increment := int(time.Since(g.startedAt) / (10 * time.Second))
+		if increment > x {
+			x++
+			slowTickerD = max(slowTickerD-time.Duration(x)*50*time.Millisecond, fastSlow)
+			fastTickerD = max(fastTickerD-time.Duration(x)*time.Millisecond, fastFast)
+			slow.Reset(slowTickerD)
+			fast.Reset(fastTickerD)
+		}
+		select {
+		case <-slow.C:
+			c <- event.WordSpawn{Word: words.Random()}
+			fast.Reset(fastTickerD)
+		case <-fast.C:
+			if len(g.words) == 0 {
+				c <- event.WordSpawn{Word: words.Random()}
+				slow.Reset(slowTickerD)
+			}
+		}
 	}
 }
 
