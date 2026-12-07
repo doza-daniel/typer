@@ -178,7 +178,7 @@ func (g *game) keyPressed(ev event.KeyPress) error {
 			g.words[loc] = word
 			g.points++
 			go func() {
-				<-time.After(time.Second)
+				<-time.After(time.Millisecond * 300)
 				event.C <- event.WordDespawn{Row: loc.Row, Col: loc.Col}
 			}()
 		}
@@ -245,8 +245,10 @@ func keyboardListener(c chan<- event.Event) {
 }
 
 func wordSpawner(c chan<- event.Event) {
+	//todo: pick real words
+	c <- event.WordSpawn{Word: "asdf"}
 	for range time.Tick(time.Second * 2) {
-		c <- event.WordSpawn{Word: "asdf"} //todo: pick real words
+		c <- event.WordSpawn{Word: "asdf"}
 	}
 }
 
