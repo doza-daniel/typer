@@ -61,7 +61,7 @@ func NewGame(term *terminal.Terminal, events chan event.Event) *game {
 	g.words = make(map[Loc]*word)
 	g.term = term
 	g.startedAt = time.Now()
-	g.maxPenalty = 1
+	g.maxPenalty = 5
 
 	g.emit = func(ev event.Event, after time.Duration) {
 		go func() {
@@ -108,14 +108,19 @@ type game struct {
 }
 
 func (g *game) gloop(ctx context.Context) error {
-	render := make(chan struct{})
-	defer close(render)
-
 	go g.pulse()
 	go g.keyboardListener()
 	go g.wordSpawner()
 
+	lastRender := make(chan struct{})
+	render := make(chan struct{})
+	defer func() {
+		close(render)
+		<-lastRender
+	}()
+
 	go func() {
+		defer close(lastRender)
 		for range render {
 			g.render()
 		}
@@ -196,6 +201,9 @@ func (g *game) keyPressHandler(ev event.KeyPress) error {
 	}()
 
 	if unicode.IsGraphic(rune(ev.Key)) {
+		if len(g.buffer) == 0 && unicode.IsSpace(rune(ev.Key)) {
+			return nil
+		}
 		g.buffer = append(g.buffer, ev.Key)
 	} else if unicode.IsControl(rune(ev.Key)) {
 		switch ev.Key {
