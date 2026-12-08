@@ -50,18 +50,19 @@ func main() {
 		}
 	}()
 
-	if err := NewGame(term).gloop(ctx, event.C); err != nil {
+	if err := NewGame(term, event.C).gloop(ctx); err != nil {
 		panic(err)
 	}
 }
 
-func NewGame(term *terminal.Terminal) *game {
+func NewGame(term *terminal.Terminal, events chan event.Event) *game {
 	g := new(game)
 	g.buffer = make([]byte, 0)
 	g.words = make(map[Loc]*word)
 	g.term = term
 	g.startedAt = time.Now()
 	g.maxPenalty = 5
+	g.events = events
 	return g
 }
 
@@ -84,16 +85,17 @@ type game struct {
 
 	startedAt time.Time
 
-	term *terminal.Terminal
+	term   *terminal.Terminal
+	events chan event.Event
 }
 
-func (g *game) gloop(ctx context.Context, events chan event.Event) error {
+func (g *game) gloop(ctx context.Context) error {
 	render := make(chan struct{})
 	defer close(render)
 
-	go pulse(events)
-	go keyboardListener(events)
-	go g.wordSpawner(events)
+	go g.pulse()
+	go g.keyboardListener()
+	go g.wordSpawner()
 
 	go func() {
 		for range render {
@@ -105,7 +107,7 @@ func (g *game) gloop(ctx context.Context, events chan event.Event) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case ev := <-events:
+		case ev := <-g.events:
 			if err := g.eventHandler(ev); err != nil {
 				switch {
 				case errors.Is(err, ErrStop):
@@ -161,7 +163,7 @@ func (g *game) keyPressed(ev event.KeyPress) error {
 				g.buffer = g.buffer[:0]
 				g.points++
 				go func(l Loc) {
-					event.C <- event.WordDespawn{Row: l.Row, Col: l.Col}
+					g.events <- event.WordDespawn{Row: l.Row, Col: l.Col}
 				}(*g.inWord)
 				g.inWord = nil
 			}
@@ -233,7 +235,7 @@ func (g *game) wordSpawn(ev event.WordSpawn) error {
 
 	go func(l Loc, ttl time.Duration) {
 		<-time.After(ttl)
-		event.C <- event.WordDespawn{Row: l.Row, Col: l.Col}
+		g.events <- event.WordDespawn{Row: l.Row, Col: l.Col}
 	}(l, w.ttl)
 
 	return nil
@@ -256,7 +258,7 @@ func (g *game) wordDespawn(ev event.WordDespawn) error {
 		g.penalty++
 		if g.penalty >= g.maxPenalty {
 			go func() {
-				event.C <- event.Over{}
+				g.events <- event.Over{}
 			}()
 		}
 	}
@@ -310,19 +312,19 @@ func (g *game) render() {
 	}
 }
 
-func keyboardListener(c chan<- event.Event) {
+func (g *game) keyboardListener() {
 	buf := make([]byte, 1)
 	for {
 		_, err := os.Stdin.Read(buf)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return
 		}
-		c <- event.KeyPress{Key: buf[0]}
+		g.events <- event.KeyPress{Key: buf[0]}
 	}
 }
 
-func (g *game) wordSpawner(c chan<- event.Event) {
-	c <- event.WordSpawn{Word: words.Random()}
+func (g *game) wordSpawner() {
+	g.events <- event.WordSpawn{Word: words.Random()}
 
 	// todo: the naming... and should this even be here?
 	slowTickerD := time.Second * 2
@@ -344,19 +346,19 @@ func (g *game) wordSpawner(c chan<- event.Event) {
 		}
 		select {
 		case <-slow.C:
-			c <- event.WordSpawn{Word: words.Random()}
+			g.events <- event.WordSpawn{Word: words.Random()}
 			fast.Reset(fastTickerD)
 		case <-fast.C:
 			if len(g.words) == 0 {
-				c <- event.WordSpawn{Word: words.Random()}
+				g.events <- event.WordSpawn{Word: words.Random()}
 				slow.Reset(slowTickerD)
 			}
 		}
 	}
 }
 
-func pulse(c chan<- event.Event) {
+func (g *game) pulse() {
 	for range time.Tick(time.Second * 1) {
-		c <- event.Pulse{}
+		g.events <- event.Pulse{}
 	}
 }
