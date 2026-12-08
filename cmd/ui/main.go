@@ -62,7 +62,22 @@ func NewGame(term *terminal.Terminal, events chan event.Event) *game {
 	g.term = term
 	g.startedAt = time.Now()
 	g.maxPenalty = 5
-	g.events = events
+
+	g.emit = func(ev event.Event, after time.Duration) {
+		go func() {
+			<-time.After(after)
+			events <- ev
+		}()
+	}
+
+	g.emitSync = func(ev event.Event) {
+		events <- ev
+	}
+
+	g.events = func() <-chan event.Event {
+		return events
+	}
+
 	return g
 }
 
@@ -85,8 +100,11 @@ type game struct {
 
 	startedAt time.Time
 
-	term   *terminal.Terminal
-	events chan event.Event
+	term *terminal.Terminal
+
+	emitSync func(event.Event)
+	emit     func(event.Event, time.Duration)
+	events   func() <-chan event.Event
 }
 
 func (g *game) gloop(ctx context.Context) error {
@@ -107,7 +125,7 @@ func (g *game) gloop(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case ev := <-g.events:
+		case ev := <-g.events():
 			if err := g.eventHandler(ev); err != nil {
 				switch {
 				case errors.Is(err, ErrStop):
@@ -162,9 +180,7 @@ func (g *game) keyPressed(ev event.KeyPress) error {
 				word.matched = true
 				g.buffer = g.buffer[:0]
 				g.points++
-				go func(l Loc) {
-					g.events <- event.WordDespawn{Row: l.Row, Col: l.Col}
-				}(*g.inWord)
+				g.emit(event.WordDespawn{Row: (*g.inWord).Row, Col: (*g.inWord).Col}, 0)
 				g.inWord = nil
 			}
 		}
@@ -233,10 +249,7 @@ func (g *game) wordSpawn(ev event.WordSpawn) error {
 	g.words[l] = &w
 	g.mu.Unlock()
 
-	go func(l Loc, ttl time.Duration) {
-		<-time.After(ttl)
-		g.events <- event.WordDespawn{Row: l.Row, Col: l.Col}
-	}(l, w.ttl)
+	g.emit(event.WordDespawn{Row: l.Row, Col: l.Col}, w.ttl)
 
 	return nil
 }
@@ -257,9 +270,7 @@ func (g *game) wordDespawn(ev event.WordDespawn) error {
 	if !word.matched {
 		g.penalty++
 		if g.penalty >= g.maxPenalty {
-			go func() {
-				g.events <- event.Over{}
-			}()
+			g.emit(event.Over{}, 0)
 		}
 	}
 	delete(g.words, l)
@@ -319,12 +330,12 @@ func (g *game) keyboardListener() {
 		if err != nil && !errors.Is(err, io.EOF) {
 			return
 		}
-		g.events <- event.KeyPress{Key: buf[0]}
+		g.emitSync(event.KeyPress{Key: buf[0]})
 	}
 }
 
 func (g *game) wordSpawner() {
-	g.events <- event.WordSpawn{Word: words.Random()}
+	g.emitSync(event.WordSpawn{Word: words.Random()})
 
 	// todo: the naming... and should this even be here?
 	slowTickerD := time.Second * 2
@@ -346,11 +357,11 @@ func (g *game) wordSpawner() {
 		}
 		select {
 		case <-slow.C:
-			g.events <- event.WordSpawn{Word: words.Random()}
+			g.emitSync(event.WordSpawn{Word: words.Random()})
 			fast.Reset(fastTickerD)
 		case <-fast.C:
 			if len(g.words) == 0 {
-				g.events <- event.WordSpawn{Word: words.Random()}
+				g.emitSync(event.WordSpawn{Word: words.Random()})
 				slow.Reset(slowTickerD)
 			}
 		}
@@ -359,6 +370,6 @@ func (g *game) wordSpawner() {
 
 func (g *game) pulse() {
 	for range time.Tick(time.Second * 1) {
-		g.events <- event.Pulse{}
+		g.emitSync(event.Pulse{})
 	}
 }
