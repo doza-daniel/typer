@@ -50,7 +50,7 @@ func main() {
 		}
 	}()
 
-	if err := NewGame(term, event.C).gloop(ctx); err != nil {
+	if err := NewGame(term, make(chan event.Event)).gloop(ctx); err != nil {
 		panic(err)
 	}
 }

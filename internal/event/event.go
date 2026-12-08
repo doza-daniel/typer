@@ -29,5 +29,3 @@ func (Pulse) i() {}
 type Over struct{}
 
 func (Over) i() {}
-
-var C = make(chan Event)
