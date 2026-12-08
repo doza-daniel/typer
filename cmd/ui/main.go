@@ -58,7 +58,7 @@ func main() {
 func NewGame(term *terminal.Terminal) *game {
 	g := new(game)
 	g.buffer = make([]byte, 0)
-	g.words = make(map[Loc]word)
+	g.words = make(map[Loc]*word)
 	g.term = term
 	g.startedAt = time.Now()
 	g.maxPenalty = 5
@@ -72,19 +72,10 @@ type word struct {
 	matched bool
 }
 
-func (w word) String() string {
-	secondsToLive := (w.ttl - time.Since(w.born)).Round(time.Second)
-	if w.matched {
-		return fmt.Sprintf("\033[38;5;2m%s\033[0m (%v)", w.str, secondsToLive)
-	} else {
-		return fmt.Sprintf("%s (%v)", w.str, secondsToLive)
-	}
-}
-
 type game struct {
 	mu sync.RWMutex
 
-	words      map[Loc]word
+	words      map[Loc]*word
 	points     int
 	penalty    int
 	maxPenalty int
@@ -192,7 +183,6 @@ func (g *game) keyPressed(ev event.KeyPress) error {
 		if word.str == string(g.buffer) {
 			word.matched = true
 			g.buffer = g.buffer[:0]
-			g.words[loc] = word
 			g.points++
 			go func() {
 				<-time.After(time.Millisecond * 300)
@@ -217,13 +207,13 @@ func (g *game) wordSpawn(ev event.WordSpawn) error {
 	}
 
 	g.mu.Lock()
-	g.words[l] = w
+	g.words[l] = &w
 	g.mu.Unlock()
 
-	go func(l Loc, w word) {
-		<-time.After(w.ttl)
+	go func(l Loc, ttl time.Duration) {
+		<-time.After(ttl)
 		event.C <- event.WordDespawn{Row: l.Row, Col: l.Col}
-	}(l, w)
+	}(l, w.ttl)
 
 	return nil
 }
@@ -267,7 +257,14 @@ func (g *game) render() {
 	g.term.Write(1, 1, string(g.buffer))
 
 	for loc, word := range g.words {
-		g.term.Write(loc.Row, loc.Col, word.String())
+		secondsToLive := (word.ttl - time.Since(word.born)).Round(time.Second)
+		var str string
+		if word.matched {
+			str = fmt.Sprintf("\033[38;5;2m%s\033[0m (%v)", word.str, secondsToLive)
+		} else {
+			str = fmt.Sprintf("%s (%v)", word.str, secondsToLive)
+		}
+		g.term.Write(loc.Row, loc.Col, str)
 	}
 }
 
