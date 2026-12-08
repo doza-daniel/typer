@@ -78,8 +78,8 @@ func NewGame(term *terminal.Terminal, events chan event.Event) *game {
 		return events
 	}
 
-	g.wordSpawnTicker = time.NewTicker(g.wordSpawnCadence)
 	g.wordSpawnCadence = time.Second * 2
+	g.wordSpawnTicker = time.NewTicker(g.wordSpawnCadence)
 	g.speedup = time.Millisecond * 50
 	g.speedupInterval = time.Second * 10
 	g.lastSpeedup = g.startedAt
@@ -340,10 +340,10 @@ func (g *game) render() {
 	g.term.Write(1, 1, string(g.buffer))
 
 	for loc, word := range g.words {
-		secondsToLive := (word.ttl - time.Since(word.born)).Round(time.Second)
-		var str string
+		var wordColored = word.str
+
 		if word.matched {
-			str = fmt.Sprintf("\033[38;5;2m%s\033[0m (%v)", word.str, secondsToLive)
+			wordColored = terminal.Green(word.str)
 		} else if g.inWord != nil && (*g.inWord) == loc {
 			green := make([]byte, 0, len(word.str))
 			red := make([]byte, 0, len(word.str))
@@ -359,11 +359,11 @@ func (g *game) render() {
 				}
 			}
 
-			str = fmt.Sprintf("\033[38;5;2m%s\033[0m\033[38;5;1m%s\033[0m%s (%v)", string(green), string(red), string(neutral), secondsToLive)
-		} else {
-			str = fmt.Sprintf("%s (%v)", word.str, secondsToLive)
+			wordColored = terminal.Green(string(green)) + terminal.Red(string(red)) + string(neutral)
 		}
-		g.term.Write(loc.Row, loc.Col, str)
+
+		secondsToLive := (word.ttl - time.Since(word.born)).Round(time.Second)
+		g.term.Write(loc.Row, loc.Col, fmt.Sprintf("%s (%v)", wordColored, secondsToLive))
 	}
 }
 
