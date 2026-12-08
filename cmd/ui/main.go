@@ -78,6 +78,12 @@ func NewGame(term *terminal.Terminal, events chan event.Event) *game {
 		return events
 	}
 
+	g.wordSpawnTicker = time.NewTicker(g.wordSpawnCadence)
+	g.wordSpawnCadence = time.Second * 2
+	g.speedup = time.Millisecond * 50
+	g.speedupInterval = time.Second * 10
+	g.lastSpeedup = g.startedAt
+
 	return g
 }
 
@@ -105,6 +111,12 @@ type game struct {
 	emitSync func(event.Event)
 	emit     func(event.Event, time.Duration)
 	events   func() <-chan event.Event
+
+	wordSpawnTicker  *time.Ticker
+	wordSpawnCadence time.Duration
+	speedup          time.Duration
+	speedupInterval  time.Duration
+	lastSpeedup      time.Time
 }
 
 func (g *game) gloop(ctx context.Context) error {
@@ -166,6 +178,14 @@ var (
 )
 
 func (g *game) pulseHandler(event.Pulse) error {
+	if time.Since(g.lastSpeedup) < g.speedupInterval {
+		return nil
+	}
+
+	g.lastSpeedup = time.Now()
+	g.wordSpawnCadence -= g.speedup
+	g.wordSpawnTicker.Reset(g.wordSpawnCadence)
+
 	return nil
 }
 
@@ -291,7 +311,13 @@ func (g *game) wordDespawnHandler(ev event.WordDespawn) error {
 			g.emit(event.GameOver{}, 0)
 		}
 	}
+
 	delete(g.words, l)
+
+	if len(g.words) == 0 {
+		g.emit(event.WordSpawn{Word: words.Random()}, time.Millisecond*50)
+	}
+
 	return nil
 }
 
@@ -354,35 +380,8 @@ func (g *game) keyboardListener() {
 
 func (g *game) wordSpawner() {
 	g.emitSync(event.WordSpawn{Word: words.Random()})
-
-	// todo: the naming... and should this even be here?
-	slowTickerD := time.Second * 2
-	fastSlow := time.Millisecond * 500
-	fastTickerD := time.Millisecond * 100
-	fastFast := time.Millisecond * 30
-	slow := time.NewTicker(slowTickerD)
-	fast := time.NewTicker(fastTickerD)
-
-	x := 0
-	for {
-		increment := int(time.Since(g.startedAt) / (10 * time.Second))
-		if increment > x {
-			x++
-			slowTickerD = max(slowTickerD-time.Duration(x)*50*time.Millisecond, fastSlow)
-			fastTickerD = max(fastTickerD-time.Duration(x)*time.Millisecond, fastFast)
-			slow.Reset(slowTickerD)
-			fast.Reset(fastTickerD)
-		}
-		select {
-		case <-slow.C:
-			g.emitSync(event.WordSpawn{Word: words.Random()})
-			fast.Reset(fastTickerD)
-		case <-fast.C:
-			if len(g.words) == 0 {
-				g.emitSync(event.WordSpawn{Word: words.Random()})
-				slow.Reset(slowTickerD)
-			}
-		}
+	for range g.wordSpawnTicker.C {
+		g.emitSync(event.WordSpawn{Word: words.Random()})
 	}
 }
 
