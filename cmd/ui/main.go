@@ -80,6 +80,7 @@ type game struct {
 	penalty    int
 	maxPenalty int
 	buffer     []byte
+	inWord     *Loc
 
 	startedAt time.Time
 
@@ -147,6 +148,26 @@ func (g *game) keyPressed(ev event.KeyPress) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
+	defer func() {
+		if len(g.buffer) == 0 {
+			g.inWord = nil
+			return
+		}
+
+		if g.inWord != nil {
+			word := g.words[*g.inWord]
+			if word.str == string(g.buffer) {
+				word.matched = true
+				g.buffer = g.buffer[:0]
+				g.points++
+				go func(l Loc) {
+					event.C <- event.WordDespawn{Row: l.Row, Col: l.Col}
+				}(*g.inWord)
+				g.inWord = nil
+			}
+		}
+	}()
+
 	if unicode.IsGraphic(rune(ev.Key)) {
 		g.buffer = append(g.buffer, ev.Key)
 	} else if unicode.IsControl(rune(ev.Key)) {
@@ -176,18 +197,18 @@ func (g *game) keyPressed(ev event.KeyPress) error {
 		}
 	}
 
+	if len(g.buffer) == 0 || g.inWord != nil {
+		return nil
+	}
+
 	for loc, word := range g.words {
 		if word.matched {
 			continue
 		}
-		if word.str == string(g.buffer) {
-			word.matched = true
-			g.buffer = g.buffer[:0]
-			g.points++
-			go func() {
-				<-time.After(time.Millisecond * 300)
-				event.C <- event.WordDespawn{Row: loc.Row, Col: loc.Col}
-			}()
+
+		if word.str[0] == g.buffer[0] {
+			g.inWord = &loc
+			return nil
 		}
 	}
 
@@ -222,6 +243,11 @@ func (g *game) wordDespawn(ev event.WordDespawn) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	l := Loc{Row: ev.Row, Col: ev.Col}
+
+	if g.inWord != nil && (*g.inWord) == l {
+		g.inWord = nil
+	}
+
 	word, exists := g.words[l]
 	if !exists {
 		return nil
@@ -261,6 +287,22 @@ func (g *game) render() {
 		var str string
 		if word.matched {
 			str = fmt.Sprintf("\033[38;5;2m%s\033[0m (%v)", word.str, secondsToLive)
+		} else if g.inWord != nil && (*g.inWord) == loc {
+			green := make([]byte, 0, len(word.str))
+			red := make([]byte, 0, len(word.str))
+			neutral := make([]byte, 0, len(word.str))
+
+			for i := range word.str {
+				if len(red) == 0 && i < len(g.buffer) && word.str[i] == g.buffer[i] {
+					green = append(green, word.str[i])
+				} else if i < len(g.buffer) {
+					red = append(red, word.str[i])
+				} else {
+					neutral = append(neutral, word.str[i])
+				}
+			}
+
+			str = fmt.Sprintf("\033[38;5;2m%s\033[0m\033[38;5;1m%s\033[0m%s (%v)", string(green), string(red), string(neutral), secondsToLive)
 		} else {
 			str = fmt.Sprintf("%s (%v)", word.str, secondsToLive)
 		}
