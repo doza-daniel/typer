@@ -26,6 +26,10 @@ type Pulse struct{}
 
 func (Pulse) i() {}
 
-type Over struct{}
+type GameOver struct{}
 
-func (Over) i() {}
+func (GameOver) i() {}
+
+type GameStop struct{}
+
+func (GameStop) i() {}

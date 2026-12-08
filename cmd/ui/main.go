@@ -61,7 +61,7 @@ func NewGame(term *terminal.Terminal, events chan event.Event) *game {
 	g.words = make(map[Loc]*word)
 	g.term = term
 	g.startedAt = time.Now()
-	g.maxPenalty = 5
+	g.maxPenalty = 1
 
 	g.emit = func(ev event.Event, after time.Duration) {
 		go func() {
@@ -127,12 +127,7 @@ func (g *game) gloop(ctx context.Context) error {
 			return nil
 		case ev := <-g.events():
 			if err := g.eventHandler(ev); err != nil {
-				switch {
-				case errors.Is(err, ErrStop):
-					return nil
-				case errors.Is(err, ErrGameOver):
-					render <- struct{}{}
-					<-time.After(5 * time.Second)
+				if errors.Is(err, ErrStop) {
 					return nil
 				}
 				return err
@@ -145,26 +140,40 @@ func (g *game) gloop(ctx context.Context) error {
 func (g *game) eventHandler(ev event.Event) error {
 	switch ev := ev.(type) {
 	case event.KeyPress:
-		return g.keyPressed(ev)
+		return g.keyPressHandler(ev)
 	case event.WordSpawn:
-		return g.wordSpawn(ev)
+		return g.wordSpawnHandler(ev)
 	case event.WordDespawn:
-		return g.wordDespawn(ev)
-	case event.Over:
-		return ErrGameOver
+		return g.wordDespawnHandler(ev)
+	case event.GameOver:
+		return g.gameOverHandler(ev)
+	case event.GameStop:
+		return g.stopHandler(ev)
 	case event.Pulse:
-		return nil
+		return g.pulseHandler(ev)
 	default:
 		return fmt.Errorf("dunno what this is") // panic?
 	}
 }
 
 var (
-	ErrStop     = errors.New("stop game")
-	ErrGameOver = errors.New("game over")
+	ErrStop = errors.New("stop game")
 )
 
-func (g *game) keyPressed(ev event.KeyPress) error {
+func (g *game) pulseHandler(event.Pulse) error {
+	return nil
+}
+
+func (g *game) stopHandler(event.GameStop) error {
+	return ErrStop
+}
+
+func (g *game) gameOverHandler(event.GameOver) error {
+	g.emit(event.GameStop{}, time.Second*5)
+	return nil
+}
+
+func (g *game) keyPressHandler(ev event.KeyPress) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -191,7 +200,8 @@ func (g *game) keyPressed(ev event.KeyPress) error {
 	} else if unicode.IsControl(rune(ev.Key)) {
 		switch ev.Key {
 		case 3, 4: // ctrl-c, ctrl-d
-			return ErrStop
+			g.emit(event.GameStop{}, 0)
+			return nil
 		case 127: // DEL
 			g.buffer = g.buffer[:max(0, len(g.buffer)-1)]
 		case 21: // ctrl-u
@@ -233,7 +243,7 @@ func (g *game) keyPressed(ev event.KeyPress) error {
 	return nil
 }
 
-func (g *game) wordSpawn(ev event.WordSpawn) error {
+func (g *game) wordSpawnHandler(ev event.WordSpawn) error {
 	l := Loc{
 		Row: 2 + rand.IntN(g.term.Rows),                      // leave first row for stats
 		Col: max(1+rand.IntN(g.term.Cols)-len(ev.Word)-4, 0), // todo: remove magic
@@ -254,7 +264,7 @@ func (g *game) wordSpawn(ev event.WordSpawn) error {
 	return nil
 }
 
-func (g *game) wordDespawn(ev event.WordDespawn) error {
+func (g *game) wordDespawnHandler(ev event.WordDespawn) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	l := Loc{Row: ev.Row, Col: ev.Col}
@@ -270,7 +280,7 @@ func (g *game) wordDespawn(ev event.WordDespawn) error {
 	if !word.matched {
 		g.penalty++
 		if g.penalty >= g.maxPenalty {
-			g.emit(event.Over{}, 0)
+			g.emit(event.GameOver{}, 0)
 		}
 	}
 	delete(g.words, l)
