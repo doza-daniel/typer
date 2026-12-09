@@ -46,19 +46,31 @@ type Game struct {
 	lastSpeedup      time.Time
 }
 
-func New(term *terminal.Terminal) *Game {
+type config struct {
+	maxPenalty       int
+	wordSpawnCadence time.Duration
+	speedup          time.Duration
+	speedupInterval  time.Duration
+}
+
+var defaultConfig = config{
+	maxPenalty:       5,
+	wordSpawnCadence: time.Second * 2,
+	speedup:          time.Millisecond * 50,
+	speedupInterval:  time.Second * 10,
+}
+
+func New(term *terminal.Terminal, opts ...Option) *Game {
 	g := new(Game)
 
-	g.buffer = make([]byte, 0)
-	g.words = make(map[loc]*word)
 	g.term = term
+	g.buffer = make([]byte, 0, 100)
+	g.words = make(map[loc]*word)
 	g.startedAt = time.Now()
-	g.maxPenalty = 5
 
-	g.wordSpawnCadence = time.Second * 2
+	apply(g, defaultConfig, opts...)
+
 	g.wordSpawnTicker = time.NewTicker(g.wordSpawnCadence)
-	g.speedup = time.Millisecond * 50
-	g.speedupInterval = time.Second * 10
 	g.lastSpeedup = g.startedAt
 
 	return g
@@ -89,20 +101,6 @@ func (g *Game) Loop(ctx context.Context) error {
 	go keyboardListener(syncEmitter(events))
 	go wordSpawner(syncEmitter(events), g.wordSpawnTicker.C)
 
-	lastRender := make(chan struct{})
-	render := make(chan struct{})
-	defer func() {
-		close(render)
-		<-lastRender
-	}()
-
-	go func() {
-		defer close(lastRender)
-		for range render {
-			g.render()
-		}
-	}()
-
 	for {
 		select {
 		case <-ctx.Done():
@@ -114,7 +112,7 @@ func (g *Game) Loop(ctx context.Context) error {
 				}
 				return err
 			}
-			render <- struct{}{}
+			g.render()
 		}
 	}
 }
