@@ -50,18 +50,20 @@ func main() {
 		}
 	}()
 
-	if err := NewGame(term, make(chan event.Event)).gloop(ctx); err != nil {
+	if err := NewGame(term).loop(ctx); err != nil {
 		panic(err)
 	}
 }
 
-func NewGame(term *terminal.Terminal, events chan event.Event) *game {
+func NewGame(term *terminal.Terminal) *game {
 	g := new(game)
 	g.buffer = make([]byte, 0)
 	g.words = make(map[Loc]*word)
 	g.term = term
 	g.startedAt = time.Now()
 	g.maxPenalty = 5
+
+	events := make(chan event.Event)
 
 	g.emit = func(ev event.Event, after time.Duration) {
 		go func() {
@@ -119,7 +121,7 @@ type game struct {
 	lastSpeedup      time.Time
 }
 
-func (g *game) gloop(ctx context.Context) error {
+func (g *game) loop(ctx context.Context) error {
 	go g.pulse()
 	go g.keyboardListener()
 	go g.wordSpawner()
@@ -386,7 +388,7 @@ func (g *game) wordSpawner() {
 }
 
 func (g *game) pulse() {
-	for range time.Tick(time.Second * 1) {
+	for range time.Tick(time.Second) {
 		g.emitSync(event.Pulse{})
 	}
 }
