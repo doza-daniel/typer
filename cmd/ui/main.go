@@ -63,23 +63,6 @@ func NewGame(term *terminal.Terminal) *game {
 	g.startedAt = time.Now()
 	g.maxPenalty = 5
 
-	events := make(chan event.Event)
-
-	g.emit = func(ev event.Event, after time.Duration) {
-		go func() {
-			<-time.After(after)
-			events <- ev
-		}()
-	}
-
-	g.emitSync = func(ev event.Event) {
-		events <- ev
-	}
-
-	g.events = func() <-chan event.Event {
-		return events
-	}
-
 	g.wordSpawnCadence = time.Second * 2
 	g.wordSpawnTicker = time.NewTicker(g.wordSpawnCadence)
 	g.speedup = time.Millisecond * 50
@@ -110,10 +93,6 @@ type game struct {
 
 	term *terminal.Terminal
 
-	emitSync func(event.Event)
-	emit     func(event.Event, time.Duration)
-	events   func() <-chan event.Event
-
 	wordSpawnTicker  *time.Ticker
 	wordSpawnCadence time.Duration
 	speedup          time.Duration
@@ -121,10 +100,27 @@ type game struct {
 	lastSpeedup      time.Time
 }
 
+func f(c chan event.Event) emitter {
+	return func(e event.Event, d time.Duration) {
+		go func() {
+			<-time.After(d)
+			c <- e
+		}()
+	}
+}
+
+func goo(c chan event.Event) syncEmitter {
+	return func(e event.Event) {
+		c <- e
+	}
+}
+
 func (g *game) loop(ctx context.Context) error {
-	go g.pulse()
-	go g.keyboardListener()
-	go g.wordSpawner()
+	events := make(chan event.Event)
+
+	go g.pulse(goo(events))
+	go g.keyboardListener(goo(events))
+	go g.wordSpawner(goo(events))
 
 	lastRender := make(chan struct{})
 	render := make(chan struct{})
@@ -144,8 +140,8 @@ func (g *game) loop(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case ev := <-g.events():
-			if err := g.eventHandler(ev); err != nil {
+		case ev := <-events:
+			if err := g.eventHandler(ev, f(events)); err != nil {
 				if errors.Is(err, ErrStop) {
 					return nil
 				}
@@ -156,16 +152,16 @@ func (g *game) loop(ctx context.Context) error {
 	}
 }
 
-func (g *game) eventHandler(ev event.Event) error {
+func (g *game) eventHandler(ev event.Event, e emitter) error {
 	switch ev := ev.(type) {
 	case event.KeyPress:
-		return g.keyPressHandler(ev)
+		return g.keyPressHandler(ev, e)
 	case event.WordSpawn:
-		return g.wordSpawnHandler(ev)
+		return g.wordSpawnHandler(ev, e)
 	case event.WordDespawn:
-		return g.wordDespawnHandler(ev)
+		return g.wordDespawnHandler(ev, e)
 	case event.GameOver:
-		return g.gameOverHandler(ev)
+		return g.gameOverHandler(ev, e)
 	case event.GameStop:
 		return g.stopHandler(ev)
 	case event.Pulse:
@@ -178,6 +174,9 @@ func (g *game) eventHandler(ev event.Event) error {
 var (
 	ErrStop = errors.New("stop game")
 )
+
+type syncEmitter func(event.Event)
+type emitter func(event.Event, time.Duration)
 
 func (g *game) pulseHandler(event.Pulse) error {
 	if time.Since(g.lastSpeedup) < g.speedupInterval {
@@ -195,12 +194,12 @@ func (g *game) stopHandler(event.GameStop) error {
 	return ErrStop
 }
 
-func (g *game) gameOverHandler(event.GameOver) error {
-	g.emit(event.GameStop{}, time.Second*5)
+func (g *game) gameOverHandler(_ event.GameOver, emit emitter) error {
+	emit(event.GameStop{}, time.Second*5)
 	return nil
 }
 
-func (g *game) keyPressHandler(ev event.KeyPress) error {
+func (g *game) keyPressHandler(ev event.KeyPress, emit emitter) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -216,7 +215,7 @@ func (g *game) keyPressHandler(ev event.KeyPress) error {
 				word.matched = true
 				g.buffer = g.buffer[:0]
 				g.points++
-				g.emit(event.WordDespawn{Row: (*g.inWord).Row, Col: (*g.inWord).Col}, 0)
+				emit(event.WordDespawn{Row: (*g.inWord).Row, Col: (*g.inWord).Col}, 0)
 				g.inWord = nil
 			}
 		}
@@ -230,7 +229,7 @@ func (g *game) keyPressHandler(ev event.KeyPress) error {
 	} else if unicode.IsControl(rune(ev.Key)) {
 		switch ev.Key {
 		case 3, 4: // ctrl-c, ctrl-d
-			g.emit(event.GameStop{}, 0)
+			emit(event.GameStop{}, 0)
 			return nil
 		case 127: // DEL
 			g.buffer = g.buffer[:max(0, len(g.buffer)-1)]
@@ -273,7 +272,7 @@ func (g *game) keyPressHandler(ev event.KeyPress) error {
 	return nil
 }
 
-func (g *game) wordSpawnHandler(ev event.WordSpawn) error {
+func (g *game) wordSpawnHandler(ev event.WordSpawn, emit emitter) error {
 	l := Loc{
 		Row: 2 + rand.IntN(g.term.Rows),                      // leave first row for stats
 		Col: max(1+rand.IntN(g.term.Cols)-len(ev.Word)-4, 0), // todo: remove magic
@@ -289,12 +288,12 @@ func (g *game) wordSpawnHandler(ev event.WordSpawn) error {
 	g.words[l] = &w
 	g.mu.Unlock()
 
-	g.emit(event.WordDespawn{Row: l.Row, Col: l.Col}, w.ttl)
+	emit(event.WordDespawn{Row: l.Row, Col: l.Col}, w.ttl)
 
 	return nil
 }
 
-func (g *game) wordDespawnHandler(ev event.WordDespawn) error {
+func (g *game) wordDespawnHandler(ev event.WordDespawn, emit emitter) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	l := Loc{Row: ev.Row, Col: ev.Col}
@@ -310,14 +309,14 @@ func (g *game) wordDespawnHandler(ev event.WordDespawn) error {
 	if !word.matched {
 		g.penalty++
 		if g.penalty >= g.maxPenalty {
-			g.emit(event.GameOver{}, 0)
+			emit(event.GameOver{}, 0)
 		}
 	}
 
 	delete(g.words, l)
 
 	if len(g.words) == 0 {
-		g.emit(event.WordSpawn{Word: words.Random()}, time.Millisecond*50)
+		emit(event.WordSpawn{Word: words.Random()}, time.Millisecond*50)
 	}
 
 	return nil
@@ -369,26 +368,26 @@ func (g *game) render() {
 	}
 }
 
-func (g *game) keyboardListener() {
+func (g *game) keyboardListener(emit syncEmitter) {
 	buf := make([]byte, 1)
 	for {
 		_, err := os.Stdin.Read(buf)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return
 		}
-		g.emitSync(event.KeyPress{Key: buf[0]})
+		emit(event.KeyPress{Key: buf[0]})
 	}
 }
 
-func (g *game) wordSpawner() {
-	g.emitSync(event.WordSpawn{Word: words.Random()})
+func (g *game) wordSpawner(emit syncEmitter) {
+	emit(event.WordSpawn{Word: words.Random()})
 	for range g.wordSpawnTicker.C {
-		g.emitSync(event.WordSpawn{Word: words.Random()})
+		emit(event.WordSpawn{Word: words.Random()})
 	}
 }
 
-func (g *game) pulse() {
+func (g *game) pulse(emit syncEmitter) {
 	for range time.Tick(time.Second) {
-		g.emitSync(event.Pulse{})
+		emit(event.Pulse{})
 	}
 }
