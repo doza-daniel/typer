@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"slices"
-	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -98,8 +97,6 @@ type word struct {
 }
 
 type game struct {
-	mu sync.RWMutex
-
 	words      map[Loc]*word
 	points     int
 	penalty    int
@@ -200,9 +197,6 @@ func (g *game) gameOverHandler(_ event.GameOver, emit emitter) error {
 }
 
 func (g *game) keyPressHandler(ev event.KeyPress, emit emitter) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
 	defer func() {
 		if len(g.buffer) == 0 {
 			g.inWord = nil
@@ -284,9 +278,7 @@ func (g *game) wordSpawnHandler(ev event.WordSpawn, emit emitter) error {
 		ttl:  time.Second * 5,
 	}
 
-	g.mu.Lock()
 	g.words[l] = &w
-	g.mu.Unlock()
 
 	emit(event.WordDespawn{Row: l.Row, Col: l.Col}, w.ttl)
 
@@ -294,8 +286,6 @@ func (g *game) wordSpawnHandler(ev event.WordSpawn, emit emitter) error {
 }
 
 func (g *game) wordDespawnHandler(ev event.WordDespawn, emit emitter) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
 	l := Loc{Row: ev.Row, Col: ev.Col}
 
 	if g.inWord != nil && (*g.inWord) == l {
@@ -323,8 +313,6 @@ func (g *game) wordDespawnHandler(ev event.WordDespawn, emit emitter) error {
 }
 
 func (g *game) render() {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
 	g.term.Clear()
 
 	if g.penalty >= g.maxPenalty {
